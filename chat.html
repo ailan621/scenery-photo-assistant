@@ -57,9 +57,20 @@
     white-space: pre-wrap; word-break: break-word;
   }
   .me .bubble { background: var(--ink); color: #fff; border-bottom-right-radius: 4px; }
-  .bot .bubble { background: var(--bubble); border-bottom-left-radius: 4px; }
+  .bot .bubble { background: var(--bubble); border-bottom-left-radius: 4px; white-space: normal; }
   .bubble img { max-width: 200px; border-radius: 10px; display: block; margin-bottom: 6px; }
   .bot .bubble.err { color: #b42318; background: #fdf2f0; }
+
+  .bot .bubble p { margin: 0 0 9px; }
+  .bot .bubble p:last-child { margin-bottom: 0; }
+  .bot .bubble .md-h { font-weight: 700; font-size: 15.5px; margin: 12px 0 6px; }
+  .bot .bubble .md-h:first-child { margin-top: 0; }
+  .bot .bubble ul, .bot .bubble ol { margin: 0 0 9px; padding-left: 22px; }
+  .bot .bubble li { margin: 3px 0; }
+  .bot .bubble code {
+    background: rgba(0,0,0,.07); padding: 1px 5px; border-radius: 4px; font-size: 13.5px;
+  }
+  .bot .bubble strong { font-weight: 700; }
 
   .dots { display: inline-flex; gap: 4px; align-items: center; height: 20px; }
   .dots i {
@@ -200,6 +211,42 @@
     if (force || atBottom()) log.scrollTop = log.scrollHeight;
   }
 
+  function escHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function inlineMd(s) {
+    return escHtml(s)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>');
+  }
+  function renderMd(src) {
+    var lines = String(src).replace(/\r/g, '').split('\n');
+    var out = [], list = null;
+    function closeList() {
+      if (list) { out.push('</' + list + '>'); list = null; }
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t) { closeList(); continue; }
+      var h = t.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { closeList(); out.push('<div class="md-h">' + inlineMd(h[2]) + '</div>'); continue; }
+      if (/^([-*•])\s+/.test(t)) {
+        if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul'; }
+        out.push('<li>' + inlineMd(t.replace(/^([-*•])\s+/, '')) + '</li>');
+        continue;
+      }
+      if (/^\d+[.、]\s+/.test(t)) {
+        if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol'; }
+        out.push('<li>' + inlineMd(t.replace(/^\d+[.、]\s+/, '')) + '</li>');
+        continue;
+      }
+      closeList();
+      out.push('<p>' + inlineMd(t) + '</p>');
+    }
+    closeList();
+    return out.join('');
+  }
+
   input.addEventListener('input', function () {
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 140) + 'px';
@@ -277,7 +324,7 @@
     function paint(chunk) {
       if (!started) { botBubble.innerHTML = ''; started = true; }
       acc += chunk;
-      botBubble.textContent = acc;
+      botBubble.innerHTML = renderMd(acc);
       keepBottom(false);
     }
     function fail(msg) {
