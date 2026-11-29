@@ -58,7 +58,7 @@
   }
   .me .bubble { background: var(--ink); color: #fff; border-bottom-right-radius: 4px; }
   .bot .bubble { background: var(--bubble); border-bottom-left-radius: 4px; white-space: normal; }
-  .bubble img { max-width: 200px; border-radius: 10px; display: block; margin-bottom: 6px; }
+  .bubble img, .bubble video { max-width: 200px; border-radius: 10px; display: block; margin-bottom: 6px; }
   .bot .bubble.err { color: #b42318; background: #fdf2f0; }
 
   .bot .bubble p { margin: 0 0 9px; }
@@ -98,7 +98,7 @@
     font-size: 13px; color: var(--sub);
   }
   .attach.on { display: flex; }
-  .attach img { width: 46px; height: 46px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+  .attach img, .attach video { width: 46px; height: 46px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
   .attach button {
     background: none; border: none; color: var(--sub); cursor: pointer;
     font-size: 13px; text-decoration: underline; text-underline-offset: 3px;
@@ -146,14 +146,14 @@
 <div class="composer">
   <div class="inner">
     <div class="attach" id="attachBox">
-      <img id="attachThumb" alt="">
+      <span id="attachThumb"></span>
       <span id="attachName"></span>
       <button type="button" id="attachClear">移除</button>
     </div>
     <div class="bar">
-      <input type="file" id="fileInput" accept="image/*" hidden>
-      <button class="icon" id="pickBtn" title="上传照片">＋</button>
-      <textarea id="input" rows="1" placeholder="说说你想拍什么，或传张照片让我看看"></textarea>
+      <input type="file" id="fileInput" accept="image/*,video/*" hidden>
+      <button class="icon" id="pickBtn" title="上传照片或视频">＋</button>
+      <textarea id="input" rows="1" placeholder="说说你想拍什么，或传张照片、视频让我看看"></textarea>
       <button class="send" id="sendBtn">发送</button>
     </div>
   </div>
@@ -178,6 +178,7 @@
   var busy = false;
   var fileId = null;
   var fileObj = null;
+  var fileType = null;
 
   var uid = (function () {
     try {
@@ -260,7 +261,7 @@
   sendBtn.addEventListener('click', send);
   resetBtn.addEventListener('click', function () {
     convId = null;
-    fileId = null; fileObj = null;
+    fileId = null; fileObj = null; fileType = null;
     attachBox.classList.remove('on');
     Array.prototype.slice.call(log.querySelectorAll('.row')).forEach(function (r) { r.remove(); });
     hint.style.display = '';
@@ -270,15 +271,34 @@
   fileInput.addEventListener('change', function () {
     var f = fileInput.files && fileInput.files[0];
     if (!f) return;
-    if (f.size > 10 * 1024 * 1024) { alert('图片不能超过 10MB'); return; }
+    var name = f.name || '';
+    var isVideo = /^video\//i.test(f.type) || /\.(mp4|mov|avi|3gp|3gpp|flv|webm|wmv|rmvb|m4v|mkv)$/i.test(name);
+    var isImage = !isVideo && (/^image\//i.test(f.type) || /\.(jpe?g|png|gif|webp|heic|heif|bmp|tiff)$/i.test(name));
+    if (!isVideo && !isImage) {
+      alert('只支持图片或视频文件');
+      fileInput.value = '';
+      return;
+    }
+    if (f.size > (isVideo ? 50 : 10) * 1024 * 1024) {
+      alert(isVideo ? '视频不能超过 50MB' : '图片不能超过 10MB');
+      fileInput.value = '';
+      return;
+    }
     fileObj = f;
     fileId = null;
-    attachName.textContent = f.name;
-    attachThumb.src = URL.createObjectURL(f);
+    fileType = isVideo ? 'video' : 'image';
+    attachName.textContent = name;
+    attachThumb.innerHTML = '';
+    var preview = document.createElement(isVideo ? 'video' : 'img');
+    preview.src = URL.createObjectURL(f);
+    if (isVideo) { preview.muted = true; preview.preload = 'metadata'; }
+    else preview.alt = '';
+    attachThumb.appendChild(preview);
     attachBox.classList.add('on');
   });
   document.getElementById('attachClear').addEventListener('click', function () {
-    fileObj = null; fileId = null; fileInput.value = '';
+    fileObj = null; fileId = null; fileType = null; fileInput.value = '';
+    attachThumb.innerHTML = '';
     attachBox.classList.remove('on');
   });
 
@@ -287,7 +307,8 @@
     fd.append('file', fileObj, fileObj.name || 'image.jpg');
     var r = await fetch(API + '/api/upload', { method: 'POST', body: fd });
     var d = await r.json().catch(function () { return {}; });
-    if (!r.ok || !d.file_id) throw new Error(d.error || '图片上传失败');
+    if (!r.ok || !d.file_id) throw new Error(d.error || '文件上传失败');
+    if (d.file_type) fileType = d.file_type;
     return d.file_id;
   }
 
@@ -303,9 +324,11 @@
 
     var myBubble = addRow('me');
     if (fileObj) {
-      var img = el('img');
-      img.src = URL.createObjectURL(fileObj);
-      myBubble.appendChild(img);
+      var media = document.createElement(fileType === 'video' ? 'video' : 'img');
+      media.src = URL.createObjectURL(fileObj);
+      if (fileType === 'video') { media.muted = true; media.preload = 'metadata'; }
+      else media.alt = '';
+      myBubble.appendChild(media);
     }
     if (text) myBubble.appendChild(document.createTextNode(text));
 
@@ -338,7 +361,10 @@
 
       var payload = { message: text, user_id: uid };
       if (convId) payload.conversation_id = convId;
-      if (fileId) payload.file_id = fileId;
+      if (fileId) {
+        payload.file_id = fileId;
+        payload.file_type = fileType || 'image';
+      }
 
       var res = await fetch(API + '/api/chat', {
         method: 'POST',
@@ -376,7 +402,8 @@
       }
       busy = false;
       sendBtn.disabled = false;
-      fileObj = null; fileId = null; fileInput.value = '';
+      fileObj = null; fileId = null; fileType = null; fileInput.value = '';
+      attachThumb.innerHTML = '';
       attachBox.classList.remove('on');
       input.focus();
       keepBottom(true);
