@@ -92,6 +92,7 @@
     background: var(--bg);
     padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
   }
+  .composer.dragover { background: #f3f1ec; box-shadow: inset 0 0 0 2px #c9c5bd; }
   .inner { max-width: 760px; margin: 0 auto; }
   .attach {
     display: none; align-items: center; gap: 8px; margin-bottom: 10px;
@@ -153,7 +154,7 @@
     <div class="bar">
       <input type="file" id="fileInput" accept="image/*,video/*" hidden>
       <button class="icon" id="pickBtn" title="上传照片或视频">＋</button>
-      <textarea id="input" rows="1" placeholder="说说你想拍什么，或传张照片、视频让我看看"></textarea>
+      <textarea id="input" rows="1" placeholder="说说你想拍什么，或粘贴、拖入照片和视频"></textarea>
       <button class="send" id="sendBtn">发送</button>
     </div>
   </div>
@@ -268,22 +269,32 @@
   });
 
   pickBtn.addEventListener('click', function () { fileInput.click(); });
-  fileInput.addEventListener('change', function () {
-    var f = fileInput.files && fileInput.files[0];
-    if (!f) return;
+
+  // 按 MIME 补扩展名：粘贴进来的文件没有名字，后端靠扩展名判断图片/视频
+  function extFromType(type) {
+    var map = {
+      'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp',
+      'image/heic': 'heic', 'image/heif': 'heif', 'image/bmp': 'bmp', 'image/tiff': 'tiff',
+      'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/x-m4v': 'm4v',
+      'video/x-msvideo': 'avi', 'video/webm': 'webm', 'video/x-matroska': 'mkv'
+    };
+    return map[String(type || '').toLowerCase()] || '';
+  }
+
+  function attachFile(f) {
+    if (!f) return false;
     var name = f.name || '';
     var isVideo = /^video\//i.test(f.type) || /\.(mp4|mov|avi|3gp|3gpp|flv|webm|wmv|rmvb|m4v|mkv)$/i.test(name);
     var isImage = !isVideo && (/^image\//i.test(f.type) || /\.(jpe?g|png|gif|webp|heic|heif|bmp|tiff)$/i.test(name));
     if (!isVideo && !isImage) {
       alert('只支持图片或视频文件');
-      fileInput.value = '';
-      return;
+      return false;
     }
     if (f.size > (isVideo ? 50 : 10) * 1024 * 1024) {
       alert(isVideo ? '视频不能超过 50MB' : '图片不能超过 10MB');
-      fileInput.value = '';
-      return;
+      return false;
     }
+    if (!name) name = 'pasted-' + Date.now() + '.' + (extFromType(f.type) || (isVideo ? 'mp4' : 'jpg'));
     fileObj = f;
     fileId = null;
     fileType = isVideo ? 'video' : 'image';
@@ -295,7 +306,45 @@
     else preview.alt = '';
     attachThumb.appendChild(preview);
     attachBox.classList.add('on');
+    return true;
+  }
+
+  fileInput.addEventListener('change', function () {
+    if (!attachFile(fileInput.files && fileInput.files[0])) fileInput.value = '';
   });
+
+  // 直接粘贴剪贴板里的图片或视频
+  document.addEventListener('paste', function (e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind !== 'file') continue;
+      var f = it.getAsFile();
+      if (!f) continue;
+      if (attachFile(f)) e.preventDefault();
+      break;
+    }
+  });
+
+  // 拖入文件
+  var composerEl = document.querySelector('.composer');
+  composerEl.addEventListener('dragover', function (e) {
+    if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      composerEl.classList.add('dragover');
+    }
+  });
+  composerEl.addEventListener('dragleave', function () { composerEl.classList.remove('dragover'); });
+  composerEl.addEventListener('drop', function (e) {
+    var fs = e.dataTransfer && e.dataTransfer.files;
+    if (!fs || !fs.length) return;
+    e.preventDefault();
+    composerEl.classList.remove('dragover');
+    attachFile(fs[0]);
+  });
+
   document.getElementById('attachClear').addEventListener('click', function () {
     fileObj = null; fileId = null; fileType = null; fileInput.value = '';
     attachThumb.innerHTML = '';
@@ -304,7 +353,7 @@
 
   async function upload() {
     var fd = new FormData();
-    fd.append('file', fileObj, fileObj.name || 'image.jpg');
+    fd.append('file', fileObj, attachName.textContent || fileObj.name || 'image.jpg');
     var r = await fetch(API + '/api/upload', { method: 'POST', body: fd });
     var d = await r.json().catch(function () { return {}; });
     if (!r.ok || !d.file_id) throw new Error(d.error || '文件上传失败');
