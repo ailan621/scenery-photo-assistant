@@ -290,8 +290,11 @@
       alert('只支持图片或视频文件');
       return false;
     }
-    if (f.size > (isVideo ? 50 : 10) * 1024 * 1024) {
-      alert(isVideo ? '视频不能超过 50MB' : '图片不能超过 10MB');
+    var MAX_V = 15 * 1024 * 1024, MAX_I = 10 * 1024 * 1024;
+    if (f.size > (isVideo ? MAX_V : MAX_I)) {
+      alert(isVideo
+        ? '视频不能超过 15MB。文件太大上传会失败，请先压缩或截取短一点。'
+        : '图片不能超过 10MB');
       return false;
     }
     if (!name) name = 'pasted-' + Date.now() + '.' + (extFromType(f.type) || (isVideo ? 'mp4' : 'jpg'));
@@ -354,7 +357,19 @@
   async function upload() {
     var fd = new FormData();
     fd.append('file', fileObj, attachName.textContent || fileObj.name || 'image.jpg');
-    var r = await fetch(API + '/api/upload', { method: 'POST', body: fd });
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 45000);
+    var r;
+    try {
+      r = await fetch(API + '/api/upload', { method: 'POST', body: fd, signal: ctrl.signal });
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        throw new Error('上传超时。文件过大或网络较慢，请压缩文件后再试。');
+      }
+      throw new Error('上传失败，网络异常，请检查网络后重试。');
+    } finally {
+      clearTimeout(timer);
+    }
     var d = await r.json().catch(function () { return {}; });
     if (!r.ok || !d.file_id) throw new Error(d.error || '文件上传失败');
     if (d.file_type) fileType = d.file_type;
@@ -444,7 +459,12 @@
       }
       if (buf.trim()) handle(buf);
     } catch (err) {
-      fail(err.message || '服务暂时不可用，请稍后再试');
+      var msg = err && err.message ? err.message : '';
+      // 浏览器网络层报的是英文，统一转成中文，不要让用户看到原始报错
+      if (!msg || /failed to fetch|networkerror|load failed|aborterror|timeout|fetch failed/i.test(msg)) {
+        msg = '连接失败，请检查网络后重试。若上传的是视频，请换用较小的文件。';
+      }
+      fail(msg);
     } finally {
       if (!started) {
         fail('这次没有拿到内容，换个说法再问一次试试。');
