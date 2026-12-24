@@ -141,7 +141,7 @@
 </header>
 
 <div id="log">
-  <p class="hint" id="hint">拍摄参数、机位时间、照片打分、视频发布<br>直接在下面问就行</p>
+  <p class="hint" id="hint">拍摄参数 · 机位时间 · 照片评分 · 视频发布<br>请在下方直接提问</p>
 </div>
 
 <div class="composer">
@@ -154,7 +154,7 @@
     <div class="bar">
       <input type="file" id="fileInput" accept="image/*,video/*" hidden>
       <button class="icon" id="pickBtn" title="上传照片或视频">＋</button>
-      <textarea id="input" rows="1" placeholder="说说你想拍什么，或粘贴、拖入照片和视频"></textarea>
+      <textarea id="input" rows="1" placeholder="描述你想拍摄的场景，或粘贴、拖入照片与视频"></textarea>
       <button class="send" id="sendBtn">发送</button>
     </div>
   </div>
@@ -287,13 +287,13 @@
     var isVideo = /^video\//i.test(f.type) || /\.(mp4|mov|avi|3gp|3gpp|flv|webm|wmv|rmvb|m4v|mkv)$/i.test(name);
     var isImage = !isVideo && (/^image\//i.test(f.type) || /\.(jpe?g|png|gif|webp|heic|heif|bmp|tiff)$/i.test(name));
     if (!isVideo && !isImage) {
-      alert('只支持图片或视频文件');
+      alert('仅支持图片或视频文件');
       return false;
     }
     var MAX_V = 30 * 1024 * 1024, MAX_I = 10 * 1024 * 1024;
     if (f.size > (isVideo ? MAX_V : MAX_I)) {
       alert(isVideo
-        ? '视频不能超过 30MB。文件越大上传越慢，请耐心等待。'
+        ? '视频不能超过 30MB。'
         : '图片不能超过 10MB');
       return false;
     }
@@ -377,15 +377,15 @@
         } else if (xhr.status === 413) {
           reject(new Error('文件超过大小限制。'));
         } else if (xhr.status === 429) {
-          reject(new Error('上传太频繁，请稍后再试。'));
+          reject(new Error('上传过于频繁，请稍后重试。'));
         } else if (xhr.status >= 500) {
-          reject(new Error('服务暂时不可用，请稍后再试。'));
+          reject(new Error('服务暂不可用，请稍后重试。'));
         } else {
           reject(new Error('文件上传失败（' + xhr.status + '）。'));
         }
       };
       xhr.onerror = function () { reject(new Error('上传失败，网络异常，请检查网络后重试。')); };
-      xhr.ontimeout = function () { reject(new Error('上传超时。文件过大或网络较慢，请压缩文件后再试。')); };
+      xhr.ontimeout = function () { reject(new Error('上传超时。文件较大或网络较慢，请压缩后重试。')); };
       xhr.onabort = function () { reject(new Error('上传已取消。')); };
       xhr.send(fd);
     });
@@ -462,10 +462,10 @@
         var e = await res.json().catch(function () { return {}; });
         var em = e.error;
         if (!em) {
-          em = res.status === 429 ? '请求过于频繁，请稍后再试。'
+          em = res.status === 429 ? '请求过于频繁，请稍后重试。'
             : res.status === 413 ? '文件超过大小限制。'
-            : (res.status >= 500) ? '服务暂时不可用，请稍后再试。'
-            : '请求失败（' + res.status + '），请稍后再试。';
+            : (res.status >= 500) ? '服务暂不可用，请稍后重试。'
+            : '请求失败（' + res.status + '），请稍后重试。';
         }
         throw new Error(em);
       }
@@ -493,14 +493,14 @@
       if (/failed to fetch|networkerror|load failed|fetch failed/i.test(raw)) {
         msg = '网络连接中断或服务不可达，请检查网络后重试。';
       } else if (/aborterror|timeout/i.test(raw)) {
-        msg = '请求超时。若上传的是视频，请压缩文件或换用较小的素材再试。';
+        msg = '请求超时。若上传的是视频，请压缩或更换较小的素材后重试。';
       } else {
-        msg = raw || '服务暂时不可用，请稍后再试。';
+        msg = raw || '服务暂不可用，请稍后重试。';
       }
       fail(msg);
     } finally {
       if (!started) {
-        fail('这次没有拿到内容，换个说法再问一次试试。');
+        fail('未收到回复内容，请调整提问后重试。');
       }
       busy = false;
       sendBtn.disabled = false;
@@ -532,9 +532,9 @@
       } else if (ev === 'conversation.chat.failed' || d.status === 'failed') {
         var code = (d.last_error && d.last_error.code) || 0;
         if (code === 4028) {
-          fail('智能体的调用额度已经用完，暂时回答不了。等额度刷新或升级之后就能继续用。');
+          fail('智能体调用额度已用尽，暂时无法回复。额度刷新或升级后可继续使用。');
         } else {
-          fail('生成失败，稍后再试一次。');
+          fail('生成失败，请稍后重试。');
         }
       }
     }
