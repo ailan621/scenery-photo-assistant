@@ -176,6 +176,10 @@
   var resetBtn = document.getElementById('resetBtn');
 
   var convId = null;
+  try { convId = localStorage.getItem('scenery_conv') || null; } catch (e) { convId = null; }
+  function saveConv() {
+    try { if (convId) localStorage.setItem('scenery_conv', convId); else localStorage.removeItem('scenery_conv'); } catch (e) {}
+  }
   var busy = false;
   var fileId = null;
   var fileObj = null;
@@ -261,7 +265,7 @@
   });
   sendBtn.addEventListener('click', send);
   resetBtn.addEventListener('click', function () {
-    convId = null;
+    convId = null; saveConv();
     fileId = null; fileObj = null; fileType = null;
     attachBox.classList.remove('on');
     Array.prototype.slice.call(log.querySelectorAll('.row')).forEach(function (r) { r.remove(); });
@@ -587,7 +591,7 @@
         if (window.console) console.warn('[chat] attempt ' + attempt + ' -> ' + last + (failCode ? ' code ' + failCode : ''));
 
         // 失败或超时：丢弃本次会话，避免带着坏掉的会话号继续重试
-        convId = null;
+        convId = null; saveConv();
         if (attempt < tries) {
           botBubble.innerHTML = '';
           botBubble.appendChild(dots);
@@ -611,6 +615,9 @@
         msg = '请求超时。若上传的是视频，请压缩或更换较小的素材后重试。';
       } else {
         msg = raw || '服务暂不可用，请稍后重试。';
+      }
+      if (!started && !/failed to fetch|networkerror|load failed|fetch failed|aborterror|timeout/i.test(raw)) {
+        convId = null; saveConv();
       }
       fail(msg);
     } finally {
@@ -639,7 +646,7 @@
       try { d = JSON.parse(dataLine); } catch (e) { return; }
 
       var isFail = (ev === 'conversation.chat.failed' || d.status === 'failed');
-      if (d.conversation_id && !convId && !isFail) convId = d.conversation_id;
+      if (d.conversation_id && !convId && !isFail) { convId = d.conversation_id; saveConv(); }
 
       if (ev === 'conversation.message.delta' && d.type === 'answer' && d.content) {
         paint(d.content);
