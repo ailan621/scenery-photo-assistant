@@ -354,6 +354,45 @@
     attachBox.classList.remove('on');
   });
 
+  // 图片在上传前统一转成标准 PNG（最长边压到 1600 以内）：上游对部分 JPEG 解码失败会直接返回生成失败
+  function toPngImage(file) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        var steps = [1600, 1280, 1024];
+        var idx = 0;
+        function encode() {
+          try {
+            var scale = Math.min(1, steps[idx] / Math.max(w, h));
+            var cv = document.createElement('canvas');
+            cv.width = Math.max(1, Math.round(w * scale));
+            cv.height = Math.max(1, Math.round(h * scale));
+            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+            cv.toBlob(function (blob) {
+              if (blob && blob.size && (blob.size <= 9 * 1024 * 1024 || idx >= steps.length - 1)) {
+                try { URL.revokeObjectURL(url); } catch (e) {}
+                resolve(new File([blob], 'image.png', { type: 'image/png' }));
+              } else if (idx < steps.length - 1) {
+                idx++; encode();
+              } else {
+                try { URL.revokeObjectURL(url); } catch (e) {}
+                resolve(file);
+              }
+            }, 'image/png');
+          } catch (e) {
+            try { URL.revokeObjectURL(url); } catch (e2) {}
+            resolve(file);
+          }
+        }
+        encode();
+      };
+      img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e) {} resolve(file); };
+      img.src = url;
+    });
+  }
+
   function upload(onProgress) {
     return new Promise(function (resolve, reject) {
       var fd = new FormData();
@@ -435,8 +474,83 @@
       botBubble.textContent = msg;
     }
 
+    var outcome = '';
+    var failCode = 0;
+    var abortNow = null;
+
+    // 单次请求：返回 'ok' | 'failed' | 'quota' | 'stall' | 'empty'，网络层异常照常抛出
+    async function runOnce(payload) {
+      outcome = '';
+      failCode = 0;
+      var ctrl = new AbortController();
+      abortNow = function () { try { ctrl.abort(); } catch (e) {} };
+      var timer = null;
+      var arm = function (ms) {
+        clearTimeout(timer);
+        timer = setTimeout(function () { if (!outcome) outcome = 'stall'; abortNow(); }, ms);
+      };
+      try {
+        arm(45000);
+        var res = await fetch(API + '/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ctrl.signal
+        });
+
+        if (!res.ok) {
+          var e = await res.json().catch(function () { return {}; });
+          var em = e.error;
+          if (!em) {
+            em = res.status === 429 ? '请求过于频繁，请稍后重试。'
+              : res.status === 413 ? '文件超过大小限制。'
+              : (res.status >= 500) ? '服务暂不可用，请稍后重试。'
+              : '请求失败（' + res.status + '），请稍后重试。';
+          }
+          throw new Error(em);
+        }
+
+        var reader = res.body.getReader();
+        var dec = new TextDecoder('utf-8');
+        var buf = '';
+
+        while (true) {
+          var r = await reader.read();
+          if (r.done) break;
+          arm(45000);
+          buf += dec.decode(r.value, { stream: true });
+
+          var i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            var block = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            handle(block);
+            if (outcome) break;
+          }
+          if (outcome) break;
+        }
+        if (buf.trim() && !outcome) handle(buf);
+        if (outcome) return outcome;
+        return started ? 'ok' : 'empty';
+      } catch (err) {
+        if (outcome) return outcome;
+        if (err && err.name === 'AbortError') return 'stall';
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        abortNow = null;
+      }
+    }
+
     try {
       if (sentFile && !fileId) {
+        if (fileType === 'image' && !(fileObj.type === 'image/png' && fileObj.size <= 4 * 1024 * 1024)) {
+          var pngFile = await toPngImage(fileObj);
+          if (pngFile && pngFile !== fileObj) {
+            fileObj = pngFile;
+            attachName.textContent = 'image.png';
+          }
+        }
         botBubble.textContent = '正在上传文件…';
         fileId = await upload(function (p) {
           botBubble.textContent = '正在上传文件 ' + p + '%';
@@ -445,48 +559,49 @@
         botBubble.appendChild(dots);
       }
 
-      var payload = { message: text, user_id: uid };
-      if (convId) payload.conversation_id = convId;
+      var basePayload = { message: text, user_id: uid };
       if (fileId) {
-        payload.file_id = fileId;
-        payload.file_type = fileType || 'image';
+        basePayload.file_id = fileId;
+        basePayload.file_type = fileType || 'image';
       }
 
-      var res = await fetch(API + '/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      // 上游偶发 chat.failed 或长时间无数据：在尚未显示任何内容前自动换新会话重试，最多 3 次
+      var tries = 3;
+      var last = '';
+      for (var attempt = 1; attempt <= tries; attempt++) {
+        var payload = {};
+        for (var k in basePayload) payload[k] = basePayload[k];
+        if (convId && attempt === 1) payload.conversation_id = convId;
 
-      if (!res.ok) {
-        var e = await res.json().catch(function () { return {}; });
-        var em = e.error;
-        if (!em) {
-          em = res.status === 429 ? '请求过于频繁，请稍后重试。'
-            : res.status === 413 ? '文件超过大小限制。'
-            : (res.status >= 500) ? '服务暂不可用，请稍后重试。'
-            : '请求失败（' + res.status + '），请稍后重试。';
+        try {
+          last = await runOnce(payload);
+        } catch (e1) {
+          var r1 = e1 && e1.message ? e1.message : '';
+          if (attempt < tries && /failed to fetch|networkerror|load failed|fetch failed/i.test(r1)) {
+            last = 'net';
+          } else {
+            throw e1;
+          }
         }
-        throw new Error(em);
-      }
+        if (last === 'ok' || last === 'quota' || started) break;
+        if (window.console) console.warn('[chat] attempt ' + attempt + ' -> ' + last + (failCode ? ' code ' + failCode : ''));
 
-      var reader = res.body.getReader();
-      var dec = new TextDecoder('utf-8');
-      var buf = '';
-
-      while (true) {
-        var r = await reader.read();
-        if (r.done) break;
-        buf += dec.decode(r.value, { stream: true });
-
-        var i;
-        while ((i = buf.indexOf('\n\n')) >= 0) {
-          var block = buf.slice(0, i);
-          buf = buf.slice(i + 2);
-          handle(block);
+        // 失败或超时：丢弃本次会话，避免带着坏掉的会话号继续重试
+        convId = null;
+        if (attempt < tries) {
+          botBubble.innerHTML = '';
+          botBubble.appendChild(dots);
+          await new Promise(function (r) { setTimeout(r, 900); });
         }
       }
-      if (buf.trim()) handle(buf);
+
+      if (!started) {
+        if (last === 'quota') fail('智能体调用额度已用尽，暂时无法回复。额度刷新或升级后可继续使用。');
+        else if (last === 'failed') fail(failCode ? ('生成失败（错误码 ' + failCode + '），请稍后重试。') : '生成失败，请稍后重试。');
+        else if (last === 'stall') fail('请求超时，请稍后重试。');
+        else if (last === 'empty') fail('未收到回复内容，请调整提问后重试。');
+        else fail('服务暂不可用，请稍后重试。');
+      }
     } catch (err) {
       var raw = err && err.message ? err.message : '';
       var msg;
@@ -523,19 +638,18 @@
       var d;
       try { d = JSON.parse(dataLine); } catch (e) { return; }
 
-      if (d.conversation_id && !convId) convId = d.conversation_id;
+      var isFail = (ev === 'conversation.chat.failed' || d.status === 'failed');
+      if (d.conversation_id && !convId && !isFail) convId = d.conversation_id;
 
       if (ev === 'conversation.message.delta' && d.type === 'answer' && d.content) {
         paint(d.content);
       } else if (ev === 'conversation.message.completed' && d.type === 'answer') {
         if (!acc && d.content) paint(d.content);
-      } else if (ev === 'conversation.chat.failed' || d.status === 'failed') {
+      } else if (isFail) {
         var code = (d.last_error && d.last_error.code) || 0;
-        if (code === 4028) {
-          fail('智能体调用额度已用尽，暂时无法回复。额度刷新或升级后可继续使用。');
-        } else {
-          fail('生成失败，请稍后重试。');
-        }
+        failCode = code;
+        outcome = (code === 4028) ? 'quota' : 'failed';
+        if (abortNow) abortNow();
       }
     }
   }
